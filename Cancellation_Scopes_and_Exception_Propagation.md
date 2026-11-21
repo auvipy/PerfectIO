@@ -1,331 +1,286 @@
-# CEP-002: Cancellation Scopes and Exception Propagation
+# CEP-002: Cancellation, Deadlines and Exception Propagation
 
-**Project:** PerfectIO  
-**CEP:** 002  
-**Title:** Cancellation Scopes and Exception Propagation  
 **Status:** Draft  
+**Version:** 0.2  
 **Author:** PerfectIO Contributors  
-**Target:** Initial experimental implementation  
-**Depends on:** CEP-001 — Task Model and Structured Concurrency Semantics
+**Target:** PerfectIO Core  
+**Category:** Architecture / Cancellation Model
 
 ---
 
-## 1. Abstract
+## Abstract
 
-This proposal defines cancellation and exception propagation semantics for PerfectIO.
+This proposal defines cancellation, timeout, deadline, shielding and exception-propagation semantics for PerfectIO.
 
-Cancellation is a fundamental part of structured concurrency. It must be predictable, cooperative, composable, and independent of the underlying execution backend.
+Cancellation is a cooperative request to stop work. It is not an instruction to forcibly terminate a coroutine.
 
-PerfectIO will adopt a Trio-inspired cancellation model, retaining familiar AnyIO-style APIs.
+PerfectIO will use a cancellation-scope model inspired primarily by Trio and AnyIO. Cancellation scopes provide lexical ownership, nested cancellation behavior, deadlines and shielding.
 
-The proposal defines:
+Task groups will use cancellation to implement fail-fast failure handling and structured shutdown.
 
-- Cancellation scopes.
-- Cancellation propagation.
+This proposal defines:
+
+- Cancellation requests and delivery.
 - Cancellation checkpoints.
-- Deadlines and timeouts.
-- Shielding.
-- Nested cancellation scopes.
-- Cancellation cleanup.
-- Cancellation suppression.
-- Task group failure behavior.
+- Cancellation scopes.
+- Timeout and deadline semantics.
+- Nested scopes and shielding.
+- Cleanup behavior.
+- Task-group cancellation.
 - Exception aggregation.
-- Runtime-level exception handling.
+- Runtime shutdown behavior.
 
-The central objective is to ensure that cancellation never becomes an unpredictable side effect of backend implementation.
+The runtime context, kernel operations and backend mechanisms that implement these semantics are specified in CEP-003.
 
-## 2. Motivation
+## 1. Motivation
 
-Asynchronous applications frequently need to stop operations because of:
+A structured concurrency library needs predictable cancellation semantics.
 
-- Timeouts.
-- User requests.
-- Parent task failure.
-- Application shutdown.
-- Resource exhaustion.
-- Service lifecycle transitions.
-- Failed dependencies.
-- Explicit cancellation requests.
+Cancellation must answer:
 
-Without consistent cancellation semantics, applications become difficult to reason about.
+- Who requested cancellation?
+- Which tasks are affected?
+- When can cancellation be delivered?
+- Can cleanup code finish?
+- Does a timeout cancel only its own operation?
+- What happens when nested scopes have different deadlines?
+- What happens when a child fails while siblings are still running?
+- How are simultaneous failures preserved?
 
-A cancellation request must not imply immediate termination of arbitrary Python execution.
+PerfectIO should avoid ambiguous cancellation behavior and should not expose backend-specific cancellation quirks as its public contract.
 
-Python coroutines execute cooperatively. They must reach appropriate suspension or cancellation points before the runtime can deliver cancellation.
+## 2. Design Principles
 
-PerfectIO should make this behavior explicit.
+1. **Cooperative cancellation:** Cancellation is delivered at defined checkpoints or suspension boundaries.
+2. **Explicit ownership:** Every cancellation request has a defined scope or owner.
+3. **Lexical structure:** Cancellation scopes are nested and have bounded lifetimes.
+4. **Cancellation safety:** Cancellation-aware operations must clean up their internal registrations and resources.
+5. **Shielded cleanup:** Critical cleanup MAY be protected from cancellation originating outside the shield.
+6. **Deadline consistency:** Deadlines use a monotonic clock.
+7. **Failure preservation:** Relevant concurrent failures MUST NOT be silently discarded.
+8. **Backend independence:** Public cancellation semantics MUST be consistent across conforming backends.
+9. **No forced termination guarantee:** PerfectIO MUST NOT promise to forcibly stop arbitrary Python code.
 
-## 3. Design Principles
+## 3. Cancellation Model
 
-### 3.1 Cooperative cancellation
+Cancellation is a request to stop a task.
 
-Cancellation is delivered at defined checkpoints.
+A cancellation request becomes pending for the affected task. The task receives cancellation when it reaches a cancellation checkpoint or a suspension operation that delivers cancellation.
 
-The runtime must not claim to forcibly interrupt arbitrary Python code.
+A cancellation request MUST NOT directly terminate arbitrary running Python code.
 
-### 3.2 Structured propagation
+### 3.1 Cancellation exception
 
-Cancellation propagates through task ownership and cancellation scope relationships.
+PerfectIO SHOULD define a dedicated cancellation exception compatible with Python's cancellation conventions.
 
-### 3.3 Composable scopes
+The exact inheritance relationship MUST be selected deliberately:
 
-Cancellation scopes can be nested and may establish deadlines or shielding boundaries.
+- It must not be accidentally handled as an ordinary application exception.
+- It must interact correctly with `ExceptionGroup` and `BaseExceptionGroup`.
+- It must preserve compatibility expectations for asynchronous Python code.
+- It must allow cancellation to propagate through `finally` blocks.
 
-### 3.4 Predictable cleanup
+The initial implementation SHOULD use a `BaseException`-derived cancellation exception, following Trio's cancellation model, unless reference testing demonstrates a compelling compatibility reason to choose otherwise.
 
-Tasks must be given an opportunity to execute cleanup code during cancellation.
+The public cancellation exception MUST be documented and stable.
 
-### 3.5 Cancellation is not ordinary failure
+### 3.2 Cancellation delivery
 
-Cancellation must have distinct semantics from application exceptions.
+Cancellation MAY be requested while a task is:
 
-### 3.6 Backend independence
+- Running.
+- Waiting on a PerfectIO synchronization primitive.
+- Waiting on a timer.
+- Waiting on I/O.
+- Waiting for another task.
+- Waiting for a startup handshake.
 
-The public cancellation contract must remain consistent across supported execution backends.
+A backend MUST ensure that a waiting task can be made runnable when cancellation needs to be delivered.
 
-### 3.7 No silent cancellation loss
+A cancellation request MUST NOT leave the task permanently registered in a wait queue after its wait has been cancelled.
 
-Cancellation must not disappear merely because a coroutine catches an exception unintentionally.
+## 4. Checkpoints
 
-## 4. Cancellation Model
+PerfectIO will define explicit cancellation checkpoints.
 
-PerfectIO uses cooperative cancellation.
+A checkpoint is an operation at which the runtime may deliver pending cancellation and provide an opportunity for other runnable tasks to execute.
 
-A cancellation request marks a task or scope as cancelled.
-
-The task observes that request at a cancellation checkpoint.
-
-Conceptually:
-
-```text
-Cancellation Request
-        |
-        v
-Cancellation State Updated
-        |
-        v
-Task Reaches Checkpoint
-        |
-        v
-Cancellation Delivered
-        |
-        v
-Cleanup Executes
-        |
-        v
-Task Terminates
-```
-
-Cancellation is not an instruction to terminate a Python thread or process.
-
-It is a structured request to stop asynchronous execution.
-
-## 5. Cancellation Exception
-
-PerfectIO should define a dedicated cancellation exception.
-
-Proposed conceptual API:
+Proposed low-level API:
 
 ```python
-class Cancelled(BaseException):
-    ...
+await perfectio.lowlevel.checkpoint()
 ```
 
-The final inheritance and compatibility strategy must be checked against Trio and AnyIO behavior.
-
-Cancellation should not normally be caught by broad application handlers such as:
+A second operation MAY be provided for a cancellation-shielded scheduling checkpoint:
 
 ```python
-except Exception:
-    ...
+await perfectio.lowlevel.cancel_shielded_checkpoint()
 ```
 
-This reduces the chance of accidentally swallowing cancellation.
+The exact semantics of the second operation must be documented carefully. It permits scheduling progress without delivering cancellation that is currently shielded by the applicable scope.
 
-Cancellation is a control-flow mechanism rather than an ordinary application failure.
+### 4.1 Checkpoint requirements
 
-The implementation must define how cancellation interacts with Python's `BaseException` and exception-group semantics.
+- PerfectIO's own blocking and suspension primitives MUST provide appropriate cancellation checkpoints.
+- A task MUST be able to observe pending cancellation at a defined checkpoint unless it is shielded from that request.
+- A checkpoint SHOULD permit other runnable tasks to progress.
+- The runtime MUST NOT promise that every arbitrary third-party `await` is a fairness checkpoint.
+- A coroutine performing synchronous CPU-bound work without yielding cannot be cooperatively preempted.
 
-## 6. CancellationScope
+### 4.2 Cancellation safety of operations
 
-Cancellation scopes define cancellation boundaries.
+Every PerfectIO operation that suspends a task MUST define its cancellation behavior.
 
-Proposed API:
+For example, a cancelled waiter on a semaphore MUST be removed from the wait queue without consuming a permit.
+
+A cancelled stream receive operation MUST NOT silently discard an item unless the stream contract explicitly permits it.
+
+Cancellation safety is a property of each operation, not merely of the cancellation exception.
+
+## 5. Cancellation Scopes
+
+PerfectIO will provide a `CancelScope` abstraction.
+
+Example:
 
 ```python
 with perfectio.CancelScope() as scope:
     await perform_operation()
 ```
 
-A scope may be cancelled explicitly:
+Cancellation scopes are synchronous context managers.
+
+Entering and leaving a cancellation scope updates task-local cancellation state. It does not itself require asynchronous I/O.
+
+A cancellation scope:
+
+- Defines a region of work affected by its cancellation request.
+- May have an optional deadline.
+- May shield work from cancellation originating outside the scope.
+- Tracks whether its own cancellation was delivered and caught.
+- Suppresses only cancellation attributable to itself when configured to do so.
+
+### 5.1 Scope ownership
+
+Cancellation scopes are task-local and lexically nested.
+
+A task group has a defined cancellation lifetime. Children inherit the task group's cancellation context, rather than arbitrarily inheriting cancellation from whichever scope happens to surround an individual `start_soon()` call.
+
+This distinction is important.
+
+Example:
 
 ```python
-with perfectio.CancelScope() as scope:
-    scope.cancel()
-    await perform_operation()
+async with perfectio.create_task_group() as tg:
+    with perfectio.move_on_after(1):
+        tg.start_soon(worker)
 ```
 
-Cancellation should be delivered at the next appropriate checkpoint.
+The task group was created outside the timeout scope. The timeout does not automatically become the child's lifetime owner.
 
-A cancellation scope must maintain:
-
-- Cancellation state.
-- Parent scope relationship.
-- Deadline information.
-- Shielding configuration.
-- Scope identity.
-- Diagnostic metadata.
-
-## 7. Timeout APIs
-
-PerfectIO should provide familiar timeout helpers.
-
-### 7.1 `fail_after()`
-
-Raises a timeout exception if the operation does not complete within the specified duration.
+To make the timeout cover the group and its children:
 
 ```python
-async with perfectio.fail_after(10):
-    await perform_operation()
+with perfectio.move_on_after(1):
+    async with perfectio.create_task_group() as tg:
+        tg.start_soon(worker)
 ```
 
-Expected behavior:
+The precise scope-inheritance rules MUST be tested against Trio and AnyIO reference behavior.
 
-- Establish a deadline.
-- Allow normal completion before the deadline.
-- Request cancellation when the deadline expires.
-- Perform cleanup.
-- Raise the appropriate timeout exception if the timeout caused cancellation.
+### 5.2 Nested scopes
 
-### 7.2 `move_on_after()`
+Example:
 
-Cancels the operation after the specified duration without propagating the timeout as an ordinary exception.
+```python
+with perfectio.move_on_after(10) as outer:
+    with perfectio.fail_after(3):
+        await perform_operation()
+```
+
+Rules:
+
+- Cancelling an outer scope affects unshielded nested work.
+- Cancelling an inner scope does not cancel its parent.
+- An inner scope catches only cancellation attributable to itself.
+- An outer cancellation MUST NOT be accidentally suppressed by an inner scope.
+- Exiting a scope MUST restore the previous cancellation context.
+- Scope state MUST NOT leak into unrelated tasks.
+
+## 6. Deadlines and Timeouts
+
+PerfectIO will use absolute monotonic deadlines internally.
+
+The public API SHOULD provide familiar helpers:
+
+```python
+with perfectio.fail_after(5):
+    await perform_operation()
+```
 
 ```python
 with perfectio.move_on_after(5) as scope:
     await optional_operation()
 
 if scope.cancelled_caught:
-    handle_timeout()
+    ...
 ```
 
-Expected behavior:
+The exact public signatures and whether these helpers are implemented as context-manager factories or dedicated scope objects will be finalized with the API design.
 
-- Establish a deadline.
-- Request cancellation at expiration.
-- Allow cancellation cleanup.
-- Suppress only cancellation belonging to that scope.
-- Expose whether the scope caught its own cancellation.
+### 6.1 `fail_after()`
 
-### 7.3 Deadline representation
+`fail_after()` requests cancellation when its deadline expires and raises a timeout-specific exception if its own cancellation is caught by the scope.
 
-The internal deadline should use a monotonic clock.
+An outer cancellation MUST continue propagating rather than being misreported as this timeout.
 
-Wall-clock changes must not unexpectedly alter timeout behavior.
+### 6.2 `move_on_after()`
 
-Proposed conceptual interface:
+`move_on_after()` requests cancellation when its deadline expires and suppresses its own timeout cancellation when leaving the scope.
+
+It SHOULD expose whether its own cancellation was caught.
+
+It MUST NOT suppress unrelated exceptions or outer cancellation.
+
+### 6.3 Monotonic clock
+
+All deadlines MUST use a monotonic clock.
+
+Wall-clock changes, time-zone changes and system-clock corrections MUST NOT move an already-established timeout deadline.
+
+### 6.4 Deadline inheritance
+
+Nested scopes MUST respect the earliest applicable deadline.
+
+Conceptually:
+
+```text
+outer deadline: 10 seconds
+inner deadline: 30 seconds
+effective deadline: 10 seconds
+```
+
+An inner scope cannot extend an earlier applicable outer deadline.
+
+The effective deadline is the earliest applicable, unshielded deadline:
 
 ```python
-class CancelScope:
-    deadline: float
+effective_deadline = min(applicable_deadlines)
 ```
 
-The exact representation should remain compatible with backend clocks.
+A shield changes which cancellation scopes apply to delivery; it does not reset elapsed time or alter the underlying deadline.
 
-## 8. Nested Cancellation Scopes
+### 6.5 Simultaneous events
 
-PerfectIO must support nested cancellation scopes.
+Deadline expiration is a cancellation request, not an immediate task termination.
 
-Example:
+If a task failure and deadline expiration occur close together, the runtime MUST preserve the actual failure outcome and MUST NOT arbitrarily replace an observed application failure with a timeout.
 
-```python
-async with perfectio.CancelScope() as outer:
-    async with perfectio.fail_after(10):
-        await perform_operation()
-```
+The implementation SHOULD define deterministic outcome precedence and test it under race conditions.
 
-The effective cancellation state must account for:
+## 7. Shielding
 
-- Parent cancellation.
-- Local cancellation.
-- Deadline expiration.
-- Shielding.
-- Scope exit.
-
-The implementation must distinguish which scope is responsible for cancellation.
-
-A nested scope must not silently suppress cancellation originating from an unrelated outer scope.
-
-## 9. Shielding
-
-Shielding temporarily protects an operation from cancellation originating outside its protected scope.
-
-Example:
-
-```python
-with perfectio.CancelScope(shield=True):
-    await flush_important_data()
-```
-
-Shielding is useful for:
-
-- Committing important state.
-- Releasing resources.
-- Flushing buffered data.
-- Completing protocol shutdown.
-- Executing bounded cleanup operations.
-
-Shielding must not create an unlimited escape from cancellation.
-
-The runtime should support an outer deadline or explicit timeout around cleanup.
-
-Example:
-
-```python
-with perfectio.CancelScope(shield=True):
-    with perfectio.fail_after(5):
-        await flush_data()
-```
-
-A shielded scope may still be cancelled by its own cancellation request or its own deadline.
-
-The exact precedence rules must be defined and tested.
-
-## 10. Checkpoints
-
-Checkpoints are the primary cancellation delivery mechanism.
-
-PerfectIO should expose:
-
-```python
-await perfectio.lowlevel.checkpoint()
-```
-
-A checkpoint must provide an opportunity for:
-
-- Cancellation delivery.
-- Cooperative task scheduling.
-- Scheduler fairness.
-
-A separate operation may provide a cancellation checkpoint without necessarily forcing an ordinary scheduling yield:
-
-```python
-await perfectio.lowlevel.cancel_shielded_checkpoint()
-```
-
-Its precise behavior should be documented and aligned with the chosen Trio/AnyIO compatibility target.
-
-### 10.1 Checkpoint requirements
-
-- Cancellation must be observed at documented checkpoints.
-- Blocking synchronous code cannot be interrupted by asynchronous cancellation.
-- Long-running CPU loops must cooperate explicitly or run in an appropriate execution facility.
-- Backend operations must provide compatible checkpoint behavior.
-- Synchronization primitives must document their cancellation safety.
-
-## 11. Cancellation Cleanup
-
-When cancellation is delivered, the coroutine must be allowed to execute its cleanup code.
+PerfectIO will support shielding through cancellation scopes.
 
 Example:
 
@@ -334,350 +289,219 @@ async def worker():
     resource = await acquire_resource()
 
     try:
-        await process_resource(resource)
+        await process(resource)
     finally:
-        await release_resource(resource)
+        with perfectio.CancelScope(shield=True):
+            await release_resource(resource)
 ```
 
-Cancellation must not bypass the `finally` block.
+Shielding blocks cancellation originating outside the shield.
 
-However, cleanup operations themselves may encounter cancellation.
+It does not:
 
-PerfectIO must provide a documented way to shield bounded cleanup work.
+- Disable cancellation from a scope created inside the shield.
+- Disable task-group ownership.
+- Prevent ordinary exceptions.
+- Guarantee that cleanup will finish if cleanup itself fails or blocks indefinitely.
+- Provide an unlimited runtime-shutdown guarantee.
 
-Cleanup must not be assumed to complete if the process is forcibly terminated.
+### 7.1 Shielding rules
 
-This distinction is especially important for future thread, process, and subinterpreter integrations.
+- A shielded region MUST NOT receive cancellation from an outer scope while the shield is active.
+- Cancellation originating within the shield MUST remain effective.
+- Pending outer cancellation MUST become deliverable after the shield exits, at the next applicable checkpoint.
+- Shielding MUST NOT silently extend a deadline.
+- Shielded cleanup SHOULD be bounded when used for potentially slow I/O.
 
-## 12. Cancellation Suppression
+The runtime MAY expose a bounded cleanup pattern using an additional timeout scope, but the interaction between a timeout inside a shield and an outer cancellation MUST be specified explicitly.
 
-Cancellation may sometimes be intentionally suppressed.
+## 8. Cleanup Guarantees
 
-However, suppression must be explicit and limited to the scope responsible for the cancellation.
+PerfectIO MUST preserve normal Python cleanup semantics.
 
-The runtime must not automatically suppress unrelated parent cancellation.
+When cancellation is delivered, `finally` blocks and context-manager exit methods MUST execute according to normal Python exception rules.
 
 Example:
 
 ```python
-with perfectio.move_on_after(5) as scope:
-    await optional_operation()
+async def worker():
+    resource = await acquire_resource()
 
-if scope.cancelled_caught:
-    continue_with_fallback()
+    try:
+        await process(resource)
+    finally:
+        with perfectio.CancelScope(shield=True):
+            await release_resource(resource)
 ```
 
-A broad exception handler must not accidentally turn cancellation into successful task completion.
+PerfectIO SHOULD document that:
 
-The implementation should follow Trio/AnyIO-inspired cancellation suppression rules.
+- Cleanup code may itself fail.
+- Cleanup code may block indefinitely.
+- Shielding does not make a faulty cleanup operation reliable.
+- Unbounded shielding can prevent structured shutdown.
+- Applications SHOULD use bounded cleanup for operations that may hang.
 
-## 13. Task Group Cancellation
+The runtime MUST NOT silently claim successful cleanup when a cleanup exception or shutdown failure occurs.
 
-Cancellation interacts directly with task groups.
+## 9. Task-Group Cancellation
 
-When one child fails:
+Task groups implement structured cancellation.
 
-1. The failure is recorded.
-2. The task group initiates cancellation of remaining children.
-3. Children observe cancellation at checkpoints.
-4. Children execute cleanup.
-5. The task group waits for termination.
-6. The group propagates relevant exceptions.
+### 9.1 Child failure
 
-When the parent scope is cancelled, its child tasks must also be cancelled according to structured ownership.
+When a child task raises an unhandled exception:
 
-A task group must not report completion while an owned child is still executing.
+1. The task group records the failure.
+2. The group initiates cancellation of its remaining children.
+3. Children receive cancellation at applicable checkpoints.
+4. Children perform their cleanup.
+5. The group waits for all children to reach terminal states.
+6. The group propagates the relevant failures.
 
-## 14. Exception Propagation
+### 9.2 Parent-body failure
 
-PerfectIO must define deterministic exception propagation.
+If the parent task raises an exception while inside a task group:
 
-There are three principal cases.
+1. The group requests cancellation of its children.
+2. The group waits for child cleanup.
+3. The parent exception is preserved.
+4. Relevant child failures are preserved.
+5. The group exits by propagating the appropriate exception or exception group.
 
-### 14.1 Single child failure
+### 9.3 Normal group exit
 
-If one child fails:
+On normal exit, the group waits for all children.
 
-- The task group records the exception.
-- Remaining children are cancelled.
-- The group waits for cleanup.
-- The exception is propagated to the parent.
+It MUST NOT return while an owned child remains running.
 
-### 14.2 Multiple child failures
+## 10. Multiple Failures and Exception Groups
 
-Multiple children may fail before cancellation reaches all of them.
+PerfectIO will use Python's native exception-group facilities on Python 3.11+.
 
-PerfectIO should use Python exception groups to preserve multiple failures.
+The implementation SHOULD use:
 
-Conceptual example:
+- `ExceptionGroup` for groups containing ordinary exceptions.
+- `BaseExceptionGroup` when base exceptions require preservation.
 
-```python
-async with perfectio.create_task_group() as tg:
-    tg.start_soon(failing_task_a)
-    tg.start_soon(failing_task_b)
-```
+The task group MUST preserve meaningful concurrent failures.
 
-Both exceptions should remain observable if both tasks genuinely fail.
+The first observed unhandled child failure initiates fail-fast cancellation. Other child failures that occur before cancellation takes effect MUST also be collected.
 
-The implementation must avoid losing secondary failures during shutdown.
+Cancellation exceptions MUST be distinguished from ordinary application failures and MUST NOT be indiscriminately included as application errors.
 
-### 14.3 Parent body failure
+The implementation MUST define how parent-body exceptions and child failures are represented together.
 
-If the parent body raises an exception while children are running:
+Exception ordering SHOULD follow a documented deterministic collection policy. It MUST NOT be presented as a guarantee of which task failed first in real time when the scheduler cannot establish such ordering.
 
-- Child tasks are cancelled.
-- The group waits for cleanup.
-- Child cleanup failures are preserved.
-- The original parent exception remains observable.
+PerfectIO SHOULD support standard exception-group handling, including `except*`.
 
-The exact aggregation rules must be specified for combinations of parent failures, child failures, and cancellation.
+## 11. Synchronization Primitive Requirements
 
-## 15. Exception Group Strategy
+Every cancellation-aware primitive MUST define its cancellation safety.
 
-PerfectIO should use Python's native `ExceptionGroup` and `BaseExceptionGroup` facilities where available.
+Initial primitives include:
 
-The minimum supported Python version must be selected accordingly.
+- `Lock`
+- `Event`
+- `Semaphore`
+- `Condition`
+- `CapacityLimiter`
+- Memory object streams
 
-The library should avoid introducing a completely separate exception aggregation system.
+Examples of required behavior:
 
-The proposed design should distinguish:
+| Primitive | Cancellation requirement |
+|---|---|
+| Lock | A cancelled waiter does not acquire or retain the lock. |
+| Semaphore | A cancelled waiter does not consume a permit. |
+| Event | A cancelled waiter is removed from the waiter set. |
+| Condition | Cancellation does not leave the lock in an invalid ownership state. |
+| Memory stream | Cancellation does not cause undocumented loss or duplication of messages. |
+| Capacity limiter | A cancelled waiter does not retain a capacity reservation. |
 
-- Ordinary application exceptions.
-- Cancellation exceptions.
-- System-level exceptions.
-- Exceptions raised during cleanup.
-- Multiple concurrent failures.
+These guarantees MUST be validated through race and cancellation tests.
 
-Cancellation should not be treated as an ordinary application failure merely because it is represented by an exception.
+## 12. Runtime Shutdown
 
-The implementation must define how cancellation exceptions are filtered or preserved in grouped failures.
+Runtime shutdown is structured.
 
-## 16. Deadline and Timeout Propagation
+When the runtime is asked to shut down:
 
-Deadlines should propagate through structured scopes.
+- Runtime-owned task groups MUST be closed or cancelled according to their documented lifecycle.
+- Pending tasks MUST be accounted for.
+- Cancellation MUST be delivered cooperatively.
+- Cleanup SHOULD be allowed to finish within a defined shutdown policy.
+- The runtime MUST report tasks that prevent shutdown from completing.
+- The runtime MUST NOT silently abandon owned tasks while claiming clean shutdown.
 
-An outer deadline may constrain the effective duration of nested operations.
+The exact shutdown policy and backend interaction are defined in CEP-003.
 
-A child operation must not extend its parent's deadline unintentionally.
+## 13. Implementation Architecture
 
-The runtime should support inspection of:
+The cancellation model MUST be independent of asyncio's cancellation implementation.
 
-- Current deadline.
-- Effective deadline.
-- Whether a scope has expired.
-- Whether cancellation was requested.
-- Whether cancellation was caught.
+The initial asyncio backend MAY translate PerfectIO cancellation requests into asyncio cancellation operations, but the public behavior MUST be defined by PerfectIO.
 
-The effective deadline should be computed using monotonic time.
+The internal cancellation manager SHOULD own:
 
-Deadline inheritance must remain consistent across backends.
-
-## 17. Cancellation Safety of Synchronization Primitives
-
-Synchronization primitives must define their cancellation behavior.
-
-Examples:
-
-### Lock
-
-If a task is cancelled while waiting for a lock, it must not acquire the lock unexpectedly afterward.
-
-### Semaphore
-
-Cancelled waiters must be removed safely from the waiting queue.
-
-### Event
-
-Cancellation while waiting must not corrupt event notification state.
-
-### Condition
-
-Cancellation must preserve lock ownership and notification invariants.
-
-### Memory streams
-
-Cancellation during send or receive must not produce ambiguous message ownership or silently corrupt stream state.
-
-Each primitive should have dedicated cancellation-safety tests.
-
-## 18. Shutdown Semantics
-
-Runtime shutdown is a structured cancellation event.
-
-The runtime should:
-
-1. Stop accepting new root-level work.
-2. Request cancellation of runtime-owned tasks.
-3. Allow cleanup to execute.
-4. Wait within configured shutdown deadlines.
-5. Report tasks that fail to terminate.
-6. Release backend resources.
-
-PerfectIO must not claim that cooperative cancellation can forcibly stop arbitrary Python code.
-
-Forced termination belongs to process-level execution backends and is outside the guarantees of this proposal.
-
-## 19. Internal Architecture
-
-The cancellation implementation should be separated into independent responsibilities.
-
-```text
-CancellationManager
-       |
-       +-- CancellationScope
-       |
-       +-- DeadlineManager
-       |
-       +-- CancellationPropagation
-       |
-       +-- ShieldingManager
-       |
-       +-- CheckpointIntegration
-       |
-       +-- ExceptionPropagation
-```
-
-The initial implementation should favor clear Python semantics.
-
-Future Cython optimization may target:
-
-- Cancellation bookkeeping.
+- Pending cancellation state.
+- Scope nesting.
+- Scope ownership.
+- Shielding state.
 - Deadline tracking.
-- Scope lookup.
-- Task cancellation flags.
-- Wakeup notification.
+- Cancellation delivery decisions.
+- Cancellation attribution.
+- Scope exit and restoration.
 
-No native optimization should change observable cancellation behavior.
+The backend SHOULD provide the mechanisms required to wake waiting tasks and deliver cancellation safely.
 
-## 20. Testing Requirements
+The cancellation manager MUST NOT depend directly on a specific event-loop implementation.
 
-### Cancellation delivery
+## 14. Testing Requirements
 
-- Cancellation before first execution.
+The implementation MUST include tests for:
+
+- Cancellation at a checkpoint.
 - Cancellation while waiting.
-- Cancellation at checkpoints.
-- Repeated cancellation requests.
-- Cancellation after normal completion.
-- Cancellation during nested task groups.
-
-### Timeouts
-
-- Operation completes before deadline.
-- Deadline expires.
-- Nested deadlines.
-- Outer deadline expires during inner operation.
-- `fail_after()` behavior.
-- `move_on_after()` behavior.
-
-### Shielding
-
-- Shield protects against outer cancellation.
-- Shield does not ignore its own cancellation.
-- Bounded cleanup.
-- Nested shields.
-- Shielding during task-group shutdown.
-
-### Cleanup
-
-- `finally` execution.
-- Asynchronous cleanup.
-- Cleanup failure.
 - Cancellation during cleanup.
-- Resource release.
-- Shutdown deadline expiration.
+- Shielded cleanup.
+- Cancellation after leaving a shield.
+- Nested cancellation scopes.
+- Inner cancellation not cancelling outer scopes.
+- Outer cancellation reaching unshielded inner work.
+- Inner timeout not extending an outer deadline.
+- Timeout exception attribution.
+- Outer cancellation not being suppressed by an inner timeout.
+- Multiple simultaneous child failures.
+- Parent-body exception combined with child failure.
+- Cancellation-safe wait-queue removal.
+- Runtime shutdown with pending cancellation.
+- Repeated cancellation requests.
+- Cancellation during task startup.
 
-### Exception propagation
+Tests SHOULD compare observable behavior with Trio and AnyIO wherever the semantics are intended to match.
 
-- Single child failure.
-- Multiple child failures.
-- Parent body failure.
-- Parent and child failures together.
-- Cleanup exceptions.
-- System-level exceptions.
-- Exception-group filtering.
+Race tests SHOULD use controlled scheduling and deterministic synchronization rather than relying only on wall-clock sleeps.
 
-### Synchronization
+## 15. Open Questions
 
-- Cancelled lock waiters.
-- Cancelled semaphore waiters.
-- Condition cancellation.
-- Stream send and receive cancellation.
-- No leaked waiters.
+1. What exact cancellation exception inheritance should be used for the first stable release?
+2. Should repeated cancellation requests be counted, coalesced or exposed diagnostically?
+3. What should the default maximum cleanup duration be during runtime shutdown?
+4. Should cancellation scopes expose their absolute deadline publicly?
+5. Should a cancellation scope support explicit manual cancellation through `scope.cancel()`?
+6. What diagnostics should be provided for tasks that repeatedly suppress cancellation?
+7. Should cancellation attribution be exposed in a public diagnostic API?
 
-## 21. Compatibility Strategy
+These questions SHOULD be resolved through reference tests and implementation experiments before the API is stabilized.
 
-PerfectIO should use Trio and AnyIO as the primary behavioral references.
+## 16. Summary
 
-The initial compatibility target should include:
+CEP-002 establishes cancellation as an owned, cooperative and predictable operation.
 
-- `CancelScope`.
-- `fail_after()`.
-- `move_on_after()`.
-- Shielding.
-- Cooperative checkpoints.
-- Task group cancellation.
-- Cancellation propagation.
-- Predictable cleanup.
-- Exception aggregation.
+The core principle is:
 
-Exact behavior must be compared against the reference libraries before claiming compatibility.
+**Cancellation is a request with defined ownership, delivery points, cleanup behavior and observable outcomes.**
 
-## 22. Non-Goals
-
-This proposal does not define:
-
-- Distributed cancellation.
-- Remote task cancellation protocols.
-- Forced thread termination.
-- Process termination guarantees.
-- Actor supervision.
-- Scheduler work stealing.
-- Native cancellation implementation.
-- Application-specific shutdown policy.
-
-These are separate architectural concerns.
-
-## 23. Implementation Milestones
-
-**M1:** Define cancellation exception hierarchy.
-
-**M2:** Implement cancellation scopes.
-
-**M3:** Implement checkpoint-based cancellation delivery.
-
-**M4:** Implement `fail_after()` and `move_on_after()`.
-
-**M5:** Implement nested scopes and shielding.
-
-**M6:** Integrate cancellation with TaskGroup.
-
-**M7:** Implement exception aggregation.
-
-**M8:** Test cancellation safety across synchronization primitives.
-
-**M9:** Verify consistent behavior across execution backends.
-
-## 24. Open Questions
-
-1. Should the cancellation exception hierarchy closely mirror Trio or AnyIO?
-2. Should PerfectIO use a cancellation scope object as the central cancellation state for every task?
-3. How should multiple cancellation requests be represented and diagnosed?
-4. What exact rules should apply when an outer cancellation arrives during shielded cleanup?
-5. Should the initial API support absolute deadlines in addition to relative timeouts?
-6. How should cancellation interact with Python's `ExceptionGroup` and `BaseExceptionGroup`?
-7. What should happen when a child task suppresses cancellation and continues executing?
-8. How should runtime shutdown handle tasks that ignore cooperative cancellation?
-
-These questions should be settled through behavioral tests and reference-library comparisons.
-
-## 25. Conclusion
-
-CEP-002 establishes cancellation as a first-class structured concurrency mechanism in PerfectIO.
-
-The design adopts cooperative cancellation, nested scopes, deadlines, shielding, and predictable cleanup.
-
-Exception propagation is treated as part of the task ownership model rather than an independent error-handling feature.
-
-The resulting design should provide familiar Trio/AnyIO-style programming semantics while allowing PerfectIO to develop an independent scheduler and optimized execution engine.
-
-**PerfectIO principle: Cancellation is a request with defined ownership, delivery points, cleanup guarantees, and observable outcomes.**
+PerfectIO will use Trio/AnyIO-inspired cancellation scopes, monotonic deadlines and structured exception propagation while maintaining an independent internal cancellation manager and backend contract.
