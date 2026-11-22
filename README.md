@@ -1,40 +1,25 @@
-# PerfectIO — CEP-001 / CEP-002 implementation draft
+# PerfectIO — Phase 2 kernel walking skeleton
 
-This is an initial, deliberately layered implementation draft based on:
+This is an intentionally small, pure-Python Phase 2 draft based on Architecture Specification v0.2, CEP-001 v0.3, CEP-002 v0.3 and CEP-003 v0.6.1.
 
-- CEP-001 v0.3 — Task Model and Structured Concurrency Semantics
-- CEP-002 v0.3 — Cancellation, Deadlines and Exception Propagation
-- CEP-003 v0.6.1 — Independent Runtime, Kernel, Scheduler and I/O Architecture
+It demonstrates an independent kernel advancing native Python coroutines, an independent FIFO scheduler, task lifecycle transitions, per-task `contextvars.Context`, a single `checkpoint` trap, batched `run_until_idle()`, a minimal native `run()` loop, and loud rejection of unsupported yields. It does not use `asyncio.Task` to execute PerfectIO tasks.
 
-## Scope of this draft
+## Quick start
 
-This draft establishes the foundational data model and cancellation-scope contract:
+```python
+from perfectio import checkpoint, run
 
-- Public `TaskState` and immutable `TaskInfo`.
-- Internal slotted task-control-block representation.
-- Task outcome classification.
-- FIFO ready-queue contract implementation.
-- Runtime/task context variables.
-- `Cancelled`, `Abort`, cancellation-scope nesting and attribution.
-- Monotonic clock and deadline primitives.
-- Focused unit tests for these foundations.
+async def main():
+    print("before")
+    await checkpoint()
+    print("after")
+    return 42
 
-It is **not yet a complete runnable concurrency runtime**. In particular, it does not claim to implement the kernel's coroutine stepping, wait-registration lifecycle, task-group execution, startup handshake, timer service, I/O drivers, or hosted execution modes. Those must be integrated in the CEP-003 dependency order rather than simulated here.
-
-## Implementation sequence
-
-1. Kernel and scheduler walking skeleton (CEP-003 Phase 2).
-2. Wait registrations, wakeups, timers and deterministic facilities (Phase 3).
-3. Cancellation delivery integrated with kernel task states and abort functions (Phase 4).
-4. TaskGroup, startup handshake, exception aggregation and synchronization (Phase 5).
-
-The current code supplies the stable model and internal contracts those phases build upon.
-
-## Development
-
-```bash
-python -m pip install -e '.[test]'
-pytest
+assert run(main()) == 42
 ```
 
-Python 3.14+ is required by the current CEP target.
+## Status and deliberate exclusions
+
+This is a Phase 2 walking skeleton, not a usable structured-concurrency release. It intentionally does not implement task groups, waits/reschedule, abort registrations, timers, cancellation delivery, sleep, I/O, inbox/thread wakeups, hosted modes, uvloop integration, instruments, or shutdown cancellation. Those belong to later phases in CEP-003 §24. The internal `_spawn` exists to test kernel scheduling; it is not a public task-spawning API and does not yet provide CEP-001 ownership guarantees.
+
+The benchmark is a smoke baseline only. Its workloads are not semantically equivalent and must not be used to claim a performance advantage. Run it on Python 3.14/3.15 after installing the project; this environment's test run may use an older interpreter and is not a target-version certification.
