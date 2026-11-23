@@ -10,10 +10,12 @@ from perfectio._core.task_state import TaskState
 from perfectio._core.traps import is_checkpoint_trap
 from perfectio._scheduler.fifo import FIFOReadyQueue
 
+
 @dataclass(frozen=True, slots=True)
 class Idle:
     runnable: bool
     next_deadline: float | None = None
+
 
 class Kernel:
     """Owns TCBs, coroutine stepping, trap dispatch and task outcomes.

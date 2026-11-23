@@ -1,6 +1,7 @@
 """The Phase 2 kernel trap vocabulary: checkpoint only."""
 from __future__ import annotations
 
+
 class _CheckpointTrap:
     __slots__ = ()
     def __repr__(self) -> str:

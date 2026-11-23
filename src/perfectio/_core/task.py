@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Coroutine
 from .task_state import TaskState
 
+
 @dataclass(slots=True, eq=False)
 class TaskControlBlock:
     id: int
