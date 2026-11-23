@@ -26,21 +26,18 @@ keywords = [
     "trio",
 
 ]
+
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: GNU Affero General Public License v3",
     "Operating System :: OS Independent",
-    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Libraries :: Python Modules",
-    "Topic :: System :: Distributed Computing",
-    "Topic :: System :: Networking",
-    "Topic :: System :: Software Development",
-    "Topic :: Utilities",
+    "Topic :: Software Development :: Libraries",
 ]
 
 dependencies = []
