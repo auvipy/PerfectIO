@@ -1,3 +1,6 @@
 """Cancellation primitives; scope implementation arrives in Phase 4."""
+
 from .exceptions import Cancelled
-__all__ = ["Cancelled"]
+from .scopes import CancelScope, current_effective_deadline
+
+__all__ = ["Cancelled", "CancelScope", "current_effective_deadline"]
