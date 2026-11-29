@@ -1,23 +1,7 @@
-<<<<<<< HEAD
-=======
-
->>>>>>> cc4e20d88ce8bb845a21f482e3c42b5a068d2a2a
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
-<<<<<<< HEAD
-[project]
-name = "perfectio"
-version = "0.1.0.dev0"
-description = "Structured concurrency for modern Python"
-requires-python = ">=3.14"
-license = { text = "MIT" }
-dependencies = []
-
-[project.optional-dependencies]
-test = ["pytest>=8.3", "pytest-cov>=6"]
-=======
 
 [project]
 name = "perfectio"
@@ -39,9 +23,7 @@ keywords = [
     "scheduler",
     "structured-concurrency",
     "trio",
-
 ]
-
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Framework :: AsyncIO",
@@ -54,7 +36,6 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Software Development :: Libraries",
 ]
-
 dependencies = []
 
 
@@ -71,16 +52,10 @@ Repository = "https://github.com/auvipy/perfectio"
 Issues = "https://github.com/auvipy/perfectio/issues"
 Changelog = "https://github.com/auvipy/perfectio/blob/main/CHANGELOG.md"
 
->>>>>>> cc4e20d88ce8bb845a21f482e3c42b5a068d2a2a
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/perfectio"]
 
-<<<<<<< HEAD
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-ra"
-=======
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -117,4 +92,3 @@ relative_files = true
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
->>>>>>> cc4e20d88ce8bb845a21f482e3c42b5a068d2a2a
