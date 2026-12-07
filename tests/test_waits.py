@@ -1,3 +1,5 @@
+"""Unit tests for WaitRegistration, Waker, and wait/reschedule traps."""
+
 import gc
 import weakref
 
@@ -22,6 +24,7 @@ def _kernel() -> Kernel:
 
 
 def test_wait_and_reschedule_trap_delivers_value_end_to_end():
+    """Suspend a task with wait(), wake it via reschedule(), and check FIFO order."""
     kernel = _kernel()
     events: list[str] = []
 
@@ -58,6 +61,7 @@ def test_wait_and_reschedule_trap_delivers_value_end_to_end():
     assert t_waker.result is True
     assert t_waiter.state is TaskState.SUCCEEDED
     assert t_waiter.result == "pong"
+    # FIFO order: reschedule() enqueues t_waiter before t_waker re-enqueues itself.
     assert events == [
         "waiter:before",
         "waker:before",
@@ -67,6 +71,7 @@ def test_wait_and_reschedule_trap_delivers_value_end_to_end():
 
 
 def test_reschedule_delivers_exception_at_await_wait_site():
+    """Outcome(exception=...) throws at the await wait() site (catchable or fatal)."""
     kernel = _kernel()
 
     async def catches() -> str:
@@ -97,6 +102,7 @@ def test_reschedule_delivers_exception_at_await_wait_site():
 
 
 def test_duplicate_wakeup_is_idempotent_and_preserves_first_outcome():
+    """Second wakeups on the same wait are no-ops and never overwrite send_value."""
     kernel = _kernel()
 
     async def waiter() -> str:
@@ -118,6 +124,7 @@ def test_duplicate_wakeup_is_idempotent_and_preserves_first_outcome():
 
 
 def test_stale_generation_waker_is_noop_across_multiple_waits():
+    """A waker pinned to wait #1 must not wake wait #2 (ABA protection)."""
     kernel = _kernel()
 
     async def two_waits() -> tuple[str, str]:
@@ -148,6 +155,7 @@ def test_stale_generation_waker_is_noop_across_multiple_waits():
 
 
 def test_reschedule_and_waker_for_reject_non_waiting_and_invalid_inputs():
+    """Guards reject rescheduling/wakers on non-WAITING tasks and non-callable abort_fn."""
     kernel = _kernel()
 
     async def simple() -> int:
@@ -167,6 +175,7 @@ def test_reschedule_and_waker_for_reject_non_waiting_and_invalid_inputs():
 
 
 def test_waker_does_not_retain_finished_task():
+    """Holding a Waker must not keep a completed TCB alive after GC."""
     kernel = _kernel()
 
     async def waiter() -> str:
@@ -188,6 +197,7 @@ def test_waker_does_not_retain_finished_task():
 
 
 def test_wait_registration_abort_contract_and_once_only_guarantee():
+    """try_abort() runs abort_fn at most once and respects SUCCEEDED vs FAILED."""
     calls = 0
 
     def succeed_abort(raise_cancel) -> Abort:
