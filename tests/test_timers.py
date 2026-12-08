@@ -2,11 +2,12 @@
 
 import gc
 import math
+import time
 import weakref
 
 import pytest
 
-from perfectio import Cancelled, TaskState, run, sleep
+from perfectio import Cancelled, Runtime, TaskState, run, sleep
 from perfectio._cancellation.exceptions import Abort
 from perfectio._core.kernel import Kernel
 from perfectio._core.timers import TimerHeap
@@ -97,11 +98,13 @@ def test_timer_heap_lazy_cancel_releases_callback_and_compacts():
 
 
 def test_timer_heap_rejects_invalid_inputs():
-    """TimerHeap rejects NaN deadlines, non-numeric deadlines, and bad callbacks."""
+    """TimerHeap rejects NaN, overflowing ints, bools, and bad callbacks."""
     heap = TimerHeap()
 
     with pytest.raises(ValueError, match="NaN"):
         heap.schedule(float("nan"), lambda: None)
+    with pytest.raises(ValueError, match="overflows float"):
+        heap.schedule(10**400, lambda: None)
     with pytest.raises(TypeError, match="real number"):
         heap.schedule(True, lambda: None)
     with pytest.raises(TypeError, match="callable"):
@@ -202,16 +205,36 @@ def test_sleep_validation_and_outside_task_error():
     """sleep() validates duration inputs and rejects calls outside a kernel task."""
     with pytest.raises(ValueError, match="non-negative"):
         run(sleep(-0.1))
-    with pytest.raises(ValueError, match="non-negative"):
+    with pytest.raises(ValueError, match="NaN"):
         run(sleep(float("nan")))
+    with pytest.raises(ValueError, match="overflows float"):
+        run(sleep(10**400))
     with pytest.raises(TypeError, match="real number"):
         run(sleep(False))
-    with pytest.raises(RuntimeError, match="running PerfectIO task"):
-        coro = sleep(1.0)
-        try:
-            coro.send(None)
-        finally:
-            coro.close()
+
+    for duration in (0, 1.0, math.inf):
+        with pytest.raises(RuntimeError, match="running PerfectIO task"):
+            coro = sleep(duration)
+            try:
+                coro.send(None)
+            finally:
+                coro.close()
+
+
+def test_runtime_caps_large_finite_sleep_delay(monkeypatch):
+    """Huge finite sleeps cap per-wait time.sleep() instead of overflowing time_t."""
+    runtime = Runtime()
+    recorded: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        recorded.append(seconds)
+        # Wake the sleeping root task once we observe the capped sleep call.
+        for task in list(runtime.kernel.tasks.values()):
+            runtime.kernel.reschedule(task)
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    runtime.run(sleep(1e10))
+    assert recorded == [86400.0]
 
 
 def test_runtime_run_with_monotonic_sleep_and_custom_clock_guard():

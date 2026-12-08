@@ -10,6 +10,9 @@ from perfectio._cancellation.clock import Clock, MonotonicClock
 from perfectio._core.kernel import Kernel
 from perfectio._scheduler.fifo import FIFOReadyQueue
 
+# Cap per-wait OS sleep (1 day) so huge finite deadlines do not overflow C time_t.
+_MAX_IDLE_SLEEP_SECONDS = 86400.0
+
 
 class Runtime:
     """Owns a Kernel, Scheduler, and native idle-wait loop."""
@@ -34,7 +37,7 @@ class Runtime:
             raise RuntimeError(
                 "runtime cannot sleep on a custom clock without auto-jump"
             )
-        time.sleep(delay)
+        time.sleep(min(delay, _MAX_IDLE_SLEEP_SECONDS))
 
     def run(self, main: Coroutine[Any, Any, Any], *, name: str | None = None) -> Any:
         if not iscoroutine(main):

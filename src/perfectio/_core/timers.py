@@ -33,6 +33,19 @@ class _TimerKernel(Protocol):
     ) -> bool: ...
 
 
+def _parse_real(value: float, name: str) -> float:
+    """Validate that ``value`` is a non-bool, non-NaN real fitting in float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a real number")
+    try:
+        parsed = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} overflows float range") from exc
+    if math.isnan(parsed):
+        raise ValueError(f"{name} cannot be NaN")
+    return parsed
+
+
 class TimerHandle:
     """Cancellable handle for one scheduled timer entry."""
 
@@ -76,14 +89,10 @@ class TimerHeap:
 
     def schedule(self, deadline: float, callback: TimerCallback) -> TimerHandle:
         """Schedule a callback to run once ``now >= deadline``."""
-        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
-            raise TypeError("timer deadline must be a real number")
-        if math.isnan(deadline):
-            raise ValueError("timer deadline cannot be NaN")
+        deadline_f = _parse_real(deadline, "timer deadline")
         if not callable(callback):
             raise TypeError("timer callback must be callable")
 
-        deadline_f = float(deadline)
         handle = TimerHandle(deadline_f, callback, self)
         seq = self._seq
         self._seq = seq + 1
@@ -143,23 +152,23 @@ def _forever_abort(_raise_cancel: Callable[[], BaseException]) -> Abort:
 
 async def sleep(seconds: float) -> None:
     """Pause the current task for at least ``seconds``."""
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
-        raise TypeError("sleep() duration must be a real number")
-    if math.isnan(seconds) or seconds < 0:
-        raise ValueError("sleep() duration must be non-negative and not NaN")
-    if seconds == 0:
-        await checkpoint()
-        return
-    if math.isinf(seconds):
-        await wait(_forever_abort)
-        return
+    duration = _parse_real(seconds, "sleep() duration")
+    if duration < 0:
+        raise ValueError("sleep() duration must be non-negative")
 
     task = _current_task.get()
     kernel: _TimerKernel | None = _current_kernel.get()
     if task is None or kernel is None:
         raise RuntimeError("sleep() must be called inside a running PerfectIO task")
 
-    deadline = kernel.clock.current_time() + float(seconds)
+    if duration == 0:
+        await checkpoint()
+        return
+    if math.isinf(duration):
+        await wait(_forever_abort)
+        return
+
+    deadline = kernel.clock.current_time() + duration
     # _suspend_task() increments task.generation by 1 right after wait() yields.
     waker = Waker(kernel, task, task.generation + 1)
     handle = kernel.timers.schedule(deadline, waker.wake)
