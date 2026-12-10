@@ -6,7 +6,7 @@ from perfectio import TaskState, checkpoint
 from perfectio._cancellation.clock import MonotonicClock
 from perfectio._core.kernel import Kernel
 from perfectio._core.task import TaskControlBlock
-from perfectio._scheduler import FIFOReadyQueue, Scheduler
+from perfectio._scheduler import FIFOReadyQueue, Scheduler, SeededReadyQueue
 
 
 async def _noop():
@@ -37,7 +37,10 @@ def test_fifo_implements_scheduler_protocol():
     assert isinstance(FIFOReadyQueue(), Scheduler)
 
 
-@pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
+_SCHEDULER_FACTORIES = [FIFOReadyQueue, _LIFOScheduler, lambda: SeededReadyQueue(0)]
+
+
+@pytest.mark.parametrize("scheduler_factory", _SCHEDULER_FACTORIES)
 def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
     kernel = Kernel(
         runtime=object(), scheduler=scheduler_factory(), clock=MonotonicClock()
@@ -54,7 +57,7 @@ def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
     assert task.queued is False
 
 
-@pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
+@pytest.mark.parametrize("scheduler_factory", _SCHEDULER_FACTORIES)
 def test_kernel_rejects_non_runnable_and_terminal_enqueue(scheduler_factory):
     kernel = Kernel(
         runtime=object(), scheduler=scheduler_factory(), clock=MonotonicClock()
@@ -132,3 +135,43 @@ def test_kernel_rejects_scheduler_returning_non_runnable_task():
     )
     with pytest.raises(RuntimeError, match="not RUNNABLE"):
         kernel.run_until_idle()
+
+
+class _BatchRecordingScheduler(FIFOReadyQueue):
+    __slots__ = ("batch_sizes",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.batch_sizes: list[int] = []
+
+    def begin_batch(self) -> None:
+        self.batch_sizes.append(len(self))
+
+
+def test_kernel_calls_optional_begin_batch_once_per_run_until_idle():
+    scheduler = _BatchRecordingScheduler()
+    kernel = Kernel(runtime=object(), scheduler=scheduler, clock=MonotonicClock())
+
+    async def yields_once() -> None:
+        await checkpoint()
+
+    kernel._spawn(yields_once())
+    kernel._spawn(yields_once())
+
+    assert kernel.run_until_idle().runnable is True
+    assert scheduler.batch_sizes == [2]
+
+    assert kernel.run_until_idle().runnable is False
+    assert scheduler.batch_sizes == [2, 2]
+
+    # The hook runs even when there is nothing to do.
+    kernel.run_until_idle()
+    assert scheduler.batch_sizes == [2, 2, 0]
+
+
+def test_begin_batch_is_optional():
+    scheduler = _LIFOScheduler()
+    assert not hasattr(scheduler, "begin_batch")
+    kernel = Kernel(runtime=object(), scheduler=scheduler, clock=MonotonicClock())
+    kernel._spawn(_noop())
+    assert kernel.run_until_idle().runnable is False
